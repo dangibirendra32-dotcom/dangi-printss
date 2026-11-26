@@ -1,20 +1,31 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# StreakRise
 
-# Run and deploy your AI Studio app
+Discipline & Learning Tracker. Created by Birendra Dangi, Copyright Reserved 2026.
 
-This contains everything you need to run your app locally.
+## How to get the Android APK (no Android Studio needed)
 
-View your app in AI Studio: https://ai.studio/apps/370ff67c-367b-4f1a-81c0-0c1ae0172d34
+1. Create a **private** repository on GitHub (the login password is stored inside `www/index.html`).
+2. Upload every file and folder from this project, keeping the same structure
+   (the hidden `.github` folder must be included).
+3. Open the **Actions** tab. The build "Build StreakRise APK" starts by itself (about 5-8 minutes).
+   If it does not, click it and press **Run workflow**.
+4. When it shows a green tick, open the run and download **StreakRise-APK** from "Artifacts".
+5. Unzip it, copy `app-debug.apk` to your phone, and install it
+   (allow "Install unknown apps" when asked).
 
-## Run Locally
+## Project layout
 
-**Prerequisites:**  Node.js
+- `www/index.html` - the whole app
+- `assets/` - app icon images (icon-only, foreground, background)
+- `capacitor.config.json` - app name `StreakRise`, id `com.birendradangi.streakrise`
+- `.github/workflows/build-apk.yml` - builds the APK in the cloud
 
+## PDF features (inside the app)
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+- **View PDF** opens the report in your phone's PDF viewer.
+- **Download PDF** saves it to `Documents/StreakRise/`.
+- **Share PDF** opens the share sheet (WhatsApp, Drive, email...).
+
+## Login
+
+User ID and password are the constants `APP_USER` and `APP_PASS` at the top of the script in `www/index.html`.
