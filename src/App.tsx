@@ -45,7 +45,8 @@ import {
   Copy,
   IndianRupee,
   Clock,
-  FileDown
+  FileDown,
+  Fingerprint
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { QRCodeSVG } from 'qrcode.react';
@@ -74,6 +75,7 @@ import { jsPDF } from 'jspdf';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
+import { BiometricAuth } from '@aparajita/capacitor-biometric-auth';
 
 import { BillType, ReceiptData, ReceiptItem, PetrolCompany, HistoryItem } from './types';
 import { ThermalPrinter } from './lib/printer';
@@ -102,8 +104,9 @@ export default function App() {
     total: 100,
     paymentMode: 'CASH',
     fontSize: 'medium',
-    fontStyle: 'normal',
+    fontStyle: 'bold',
     showGst: true,
+    showPhone: true,
     petrolDetails: {
       company: 'JIO_BP',
       format: 'OLD',
@@ -271,7 +274,70 @@ export default function App() {
   const handleLogout = () => {
     setIsAuthenticated(false);
     sessionStorage.removeItem('tinyprint_authenticated');
+    biometricAutoTried.current = true; // after a manual logout, wait for the person to tap the fingerprint button
   };
+
+  // --- Fingerprint (biometric) unlock ---
+  const [biometricEnabled, setBiometricEnabled] = useState<boolean>(() => localStorage.getItem('tinyprint_biometric_enabled') === 'true');
+  const [biometricAvailable, setBiometricAvailable] = useState<boolean>(false);
+  const biometricAutoTried = useRef<boolean>(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (!Capacitor.isNativePlatform()) return;
+      try {
+        const info = await BiometricAuth.checkBiometry();
+        if (!cancelled) setBiometricAvailable(!!info.isAvailable);
+      } catch { /* no biometric hardware / plugin */ }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  const askFingerprint = async (): Promise<boolean> => {
+    try {
+      await BiometricAuth.authenticate({
+        reason: 'Unlock Dangi Print',
+        cancelTitle: 'Use password',
+        allowDeviceCredential: true,
+        androidTitle: 'Dangi Print',
+        androidSubtitle: 'Touch the fingerprint sensor to unlock',
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleFingerprintLogin = async () => {
+    setLoginError('');
+    const ok = await askFingerprint();
+    if (ok) {
+      setIsAuthenticated(true);
+      sessionStorage.setItem('tinyprint_authenticated', 'true');
+      confetti({ particleCount: 50, spread: 60, origin: { y: 0.8 } });
+    } else {
+      setLoginError('Fingerprint not verified. Try again or use your password.');
+    }
+  };
+
+  const handleToggleBiometric = async (enable: boolean) => {
+    if (enable) {
+      // Prove the fingerprint works on this phone before turning it on.
+      const ok = await askFingerprint();
+      if (!ok) return;
+    }
+    localStorage.setItem('tinyprint_biometric_enabled', String(enable));
+    setBiometricEnabled(enable);
+  };
+
+  // Ask for the fingerprint automatically once when the lock screen opens.
+  useEffect(() => {
+    if (isSecurityEnabled && !isAuthenticated && biometricEnabled && biometricAvailable && !biometricAutoTried.current) {
+      biometricAutoTried.current = true;
+      handleFingerprintLogin();
+    }
+  }, [isSecurityEnabled, isAuthenticated, biometricEnabled, biometricAvailable]);
 
   const handleSaveCredentials = (e: React.FormEvent) => {
     e.preventDefault();
@@ -433,7 +499,10 @@ export default function App() {
 
     if (rData.restaurantLogo === 'CUSTOM') {
       if (rData.restaurantCustomLogoUrl) {
-        return badge(`<img src="${rData.restaurantCustomLogoUrl}" width="54" height="54" style="display:block; width:54px; height:54px; max-width:54px; max-height:54px; object-fit:contain; flex:0 0 54px;" />`);
+        // Custom logo: shown as the plain picture (no circle), as wide as the paper allows.
+        return `<div style="display:flex;justify-content:center;align-items:center;width:100%;margin:0 0 8px 0;line-height:0;">
+          <img src="${rData.restaurantCustomLogoUrl}" style="display:block;max-width:100%;max-height:130px;width:auto;height:auto;object-fit:contain;" />
+        </div>`;
       }
       rData = { ...rData, restaurantLogo: 'UTENSILS' };
     }
@@ -456,18 +525,27 @@ export default function App() {
   const renderReceiptHtmlForExport = (rData: ReceiptData): string => {
     // One shared look for every bill: Courier-style monospace, ~16px, regular weight,
     // left aligned, tight line spacing (same as the HP station slip).
-    const MONO = `font-family:'Courier New',Courier,'Liberation Mono',monospace;color:#000;`;
+    // Font Size / Font Style controls. Medium + Bold is the original look.
+    const fsKey = rData.fontSize || 'medium';
+    const FSCALE = fsKey === 'small' ? 0.8125 : fsKey === 'large' ? 1.125 : 1;
+    const S = (n: number) => Math.max(8, Math.round(n * FSCALE));
+    const styleKey = rData.fontStyle || 'bold';
+    const FW = rData.type === 'PETROL' ? 700 : (styleKey === 'normal' ? 400 : 700);
+    const LSP = styleKey === 'condensed' ? -1 : 0;
+    // characters that fit on one 58mm line at a given font size
+    const cpl = (size: number) => Math.max(16, Math.floor(272 / (size * 0.6 + LSP)));
+    const MONO = `font-family:'Courier New',Courier,'Liberation Mono',monospace;color:#000;letter-spacing:${LSP}px;`;
     const esc = (v: unknown) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const preBlock = (lines: string[], size = 16, lh = 1.2) =>
-      `<pre style="${MONO}font-size:${size}px;font-weight:700;line-height:${lh};margin:0;padding:0 0 0 2px;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;">${lines.map(esc).join('\n')}</pre>`;
+    const preBlock = (lines: string[], size = S(16), lh = 1.2) =>
+      `<pre style="${MONO}font-size:${size}px;font-weight:${FW};line-height:${lh};margin:0;padding:0 0 0 2px;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;">${lines.map(esc).join('\n')}</pre>`;
     const defaultThanks = rData.type === 'MART' ? 'Thank You For Shopping!' : 'Thank You! Visit Again';
     const defaultSlogan = rData.type === 'PETROL' ? 'SAVE FUEL, SAVE MONEY, SAVE THE PLANET.' : rData.type === 'RESTAURANT' ? 'Enjoy your meal!' : 'Have a nice day';
     const thankLines: string[] = rData.showThankYou === false ? [] : [(rData.thankYou || '').trim() || defaultThanks];
     const sloganLines: string[] = rData.showSlogan === false ? [] : [(rData.slogan || '').trim() || defaultSlogan];
     // Footer: thank-you line at 14px, slogan line at 12px (fits ~40 chars, so the long petrol slogan stays on one line).
     const footerHtml = () => {
-      const t = thankLines.map(l => `<div style="text-align:center;font-size:14px;font-weight:700;line-height:1.25;overflow-wrap:anywhere;">${esc(l)}</div>`).join('');
-      const g = sloganLines.map(l => `<div style="text-align:center;font-size:12px;font-weight:700;line-height:1.25;margin-top:3px;overflow-wrap:anywhere;">${esc(l)}</div>`).join('');
+      const t = thankLines.map(l => `<div style="text-align:center;font-size:${S(14)}px;font-weight:${FW};line-height:1.25;overflow-wrap:anywhere;">${esc(l)}</div>`).join('');
+      const g = sloganLines.map(l => `<div style="text-align:center;font-size:${S(12)}px;font-weight:${FW};line-height:1.25;margin-top:3px;overflow-wrap:anywhere;">${esc(l)}</div>`).join('');
       return (t || g) ? `<div style="margin-top:10px;">${t}${g}</div>` : '';
     };
     const field = (label: string, value: unknown, width = 7) => `${label.padEnd(width, ' ')}:${value ?? ''}`;
@@ -479,7 +557,7 @@ export default function App() {
       if (p?.telNo && p?.format === 'NEW_HP') head.push(`MB-${p.telNo}`);
       if (p?.format !== 'NEW_HP') {
         // OLD format: label on the left, value pushed to the right edge (like the app preview).
-        const W = 32;
+        const W = cpl(S(14));
         const rl = (l: string, r: string) =>
           l.length + r.length + 1 <= W ? l + ' '.repeat(W - l.length - r.length) + r : l + '\n' + r.padStart(W, ' ');
         const rule = '-'.repeat(W);
@@ -497,15 +575,15 @@ export default function App() {
           rl('VAT NO:', p?.vatNo || 'N/A'), rl('ATTENDANT:', p?.attendantId || ''),
         ];
         const oldPre = (lines: string[]) =>
-          `<pre style="${MONO}font-size:14px;font-weight:700;line-height:1.55;margin:0;padding:0 0 0 2px;white-space:pre-wrap;">${lines.map(esc).join('\n')}</pre>`;
+          `<pre style="${MONO}font-size:${S(14)}px;font-weight:${FW};line-height:1.55;margin:0;padding:0 0 0 2px;white-space:pre-wrap;">${lines.map(esc).join('\n')}</pre>`;
         const ctr = (t: string, size: number, mb = 6) =>
-          `<div style="text-align:center;font-size:${size}px;font-weight:700;line-height:1.25;margin:0 0 ${mb}px 0;text-transform:uppercase;">${esc(t)}</div>`;
+          `<div style="text-align:center;font-size:${size}px;font-weight:${FW};line-height:1.25;margin:0 0 ${mb}px 0;text-transform:uppercase;">${esc(t)}</div>`;
         return `
           <div style="width:100%;box-sizing:border-box;background:#fff;${MONO}">
             ${getPetrolLogoHtmlForPdf(p)}
-            ${ctr('WELCOME', 16, 6)}
-            ${ctr(rData.companyName || '', 15, 4)}
-            <div style="text-align:center;font-size:14px;font-weight:700;line-height:1.25;margin:0 0 6px 0;">${esc(rData.address || '')}</div>
+            ${ctr('WELCOME', S(16), 6)}
+            ${ctr(rData.companyName || '', S(15), 4)}
+            <div style="text-align:center;font-size:${S(14)}px;font-weight:${FW};line-height:1.25;margin:0 0 6px 0;">${esc(rData.address || '')}</div>
             ${oldPre([rule, ...g1, rule, ...g2, rule, ...g3, rule, ...g4, rule])}
             ${footerHtml()}
           </div>`;
@@ -567,9 +645,9 @@ export default function App() {
     // Restaurant and Super Market share the font and full width, but look different:
     //   RESTAURANT = boxed bill, "=" rules, two-line items, "ORDER DETAILS", meal footer
     //   SUPER MART = plain "TAX INVOICE", "-" rules, one-line item table, item/qty count
-    const W = 28;
+    const W = cpl(S(16));
     const money = (n: number) => (n || 0).toFixed(2);
-    const rowLR = (l: string, r: string) => l + ' '.repeat(Math.max(1, W - l.length - r.length)) + r;
+    const rowLR = (l: string, r: string) => (l.length + r.length + 1 > W && r.length <= W) ? l + '\n' + r.padStart(W, ' ') : l + ' '.repeat(Math.max(1, W - l.length - r.length)) + r;
     const wrap = (t: string, n: number) => { const out: string[] = []; for (let k = 0; k < t.length; k += n) out.push(t.slice(k, k + n)); return out.length ? out : ['']; };
     const items = rData.items || [];
     const isRest = rData.type === 'RESTAURANT';
@@ -582,13 +660,15 @@ export default function App() {
       ...(rData.showGst !== false ? [`GSTIN:${rData.gstNumber || 'N/A'}`] : []),
       `MODE:${rData.paymentMode || ''}`,
     ];
+    const showPh = rData.showPhone !== false && !!(rData.phone || '').trim();
     const nameBlock = `
-        <div style="text-align:center;font-size:18px;line-height:1.2;text-transform:uppercase;font-weight:700;">${esc(rData.companyName || 'STORE')}</div>
-        <div style="text-align:center;font-size:15px;font-weight:700;line-height:1.25;margin-bottom:6px;">${esc(rData.address || '')}</div>`;
+        <div style="text-align:center;font-size:${S(18)}px;line-height:1.2;text-transform:uppercase;font-weight:${FW};">${esc(rData.companyName || 'STORE')}</div>
+        <div style="text-align:center;font-size:${S(15)}px;font-weight:${FW};line-height:1.25;margin-bottom:${showPh ? 2 : 6}px;">${esc(rData.address || '')}</div>
+        ${showPh ? `<div style="text-align:center;font-size:${S(15)}px;font-weight:${FW};line-height:1.25;margin-bottom:6px;">PH: ${esc(rData.phone)}</div>` : ''}`;
     const bigTotal = (label: string) => {
       const v = `Rs.${money(rData.total || 0)}`;
-      const line = label + ' '.repeat(Math.max(1, 24 - label.length - v.length)) + v; // 18px font => 24 chars fit
-      return `<pre style="${MONO}font-size:18px;font-weight:700;line-height:1.3;margin:0 10px 0 0;padding:0 0 0 2px;white-space:pre;">${esc(line)}</pre>`;
+      const line = label + ' '.repeat(Math.max(1, cpl(S(18)) - label.length - v.length)) + v;
+      return `<pre style="${MONO}font-size:${S(18)}px;font-weight:${FW};line-height:1.3;margin:0 10px 0 0;padding:0 0 0 2px;white-space:pre;">${esc(line)}</pre>`;
     };
 
     if (isRest) {
@@ -602,8 +682,8 @@ export default function App() {
         <div style="width:100%;box-sizing:border-box;background:#fff;padding:2px 0;${MONO}">
           ${getRestaurantLogoHtmlForPdf(rData)}
           ${nameBlock}
-          <div style="text-align:center;font-size:13px;font-weight:700;letter-spacing:1px;margin-bottom:4px;">* DINING - ORDER RECEIPT *</div>
-          ${preBlock([eq, ...meta, eq, 'ORDER DETAILS', eq, ...itemLines, eq, rowLR('SUBTOTAL', `Rs.${money(rData.subtotal || 0)}`), ...taxLine], 16, 1.35)}
+          <div style="text-align:center;font-size:${S(13)}px;font-weight:${FW};letter-spacing:1px;margin-bottom:4px;">* DINING - ORDER RECEIPT *</div>
+          ${preBlock([eq, ...meta, eq, 'ORDER DETAILS', eq, ...itemLines, eq, rowLR('SUBTOTAL', `Rs.${money(rData.subtotal || 0)}`), ...taxLine], S(16), 1.35)}
           ${bigTotal('TOTAL')}
           ${preBlock([eq])}
           ${footerHtml()}
@@ -611,7 +691,7 @@ export default function App() {
     }
 
     const dash = '-'.repeat(W);
-    const NAME = 9;
+    const NAME = Math.max(6, W - 19);
     const cols = (n: string, q: string, r: string, a: string) => `${n.padEnd(NAME)} ${q.padStart(3)} ${r.padStart(6)} ${a.padStart(7)}`;
     const tableLines: string[] = [cols('ITEM', 'QTY', 'RATE', 'AMT'), dash];
     let totalQty = 0;
@@ -628,7 +708,7 @@ export default function App() {
     return `
       <div style="width:100%;box-sizing:border-box;background:#fff;${MONO}">
         ${nameBlock}
-        ${preBlock([dash, ...meta, dash, ...tableLines, dash, rowLR(`Items: ${items.length}`, `Qty: ${totalQty}`), rowLR('SUBTOTAL', `Rs.${money(rData.subtotal || 0)}`), ...taxLine], 16, 1.35)}
+        ${preBlock([dash, ...meta, dash, ...tableLines, dash, rowLR(`Items: ${items.length}`, `Qty: ${totalQty}`), rowLR('SUBTOTAL', `Rs.${money(rData.subtotal || 0)}`), ...taxLine], S(16), 1.35)}
         ${bigTotal('TOTAL')}
         ${preBlock([dash])}
         ${footerHtml()}
@@ -943,7 +1023,7 @@ export default function App() {
         chunks.push(ThermalPrinter.textToUint8(adjusted.companyName.toUpperCase()));
         chunks.push(cmds.BOLD_OFF);
         chunks.push(ThermalPrinter.textToUint8(adjusted.address));
-        chunks.push(ThermalPrinter.textToUint8(`Phone: ${adjusted.phone}`));
+        if (adjusted.showPhone !== false && adjusted.phone?.trim()) chunks.push(ThermalPrinter.textToUint8(`Phone: ${adjusted.phone}`));
         if (adjusted.showGst !== false && adjusted.gstNumber) chunks.push(ThermalPrinter.textToUint8(`GST: ${adjusted.gstNumber}`));
         
         chunks.push(cmds.ALIGN_LEFT);
@@ -1290,7 +1370,7 @@ export default function App() {
         chunks.push(ThermalPrinter.textToUint8(data.companyName.toUpperCase()));
         chunks.push(cmds.BOLD_OFF);
         chunks.push(ThermalPrinter.textToUint8(data.address));
-        chunks.push(ThermalPrinter.textToUint8(`Phone: ${data.phone}`));
+        if (data.showPhone !== false && data.phone?.trim()) chunks.push(ThermalPrinter.textToUint8(`Phone: ${data.phone}`));
         if (data.showGst !== false && data.gstNumber) chunks.push(ThermalPrinter.textToUint8(`GST: ${data.gstNumber}`));
         
         chunks.push(cmds.ALIGN_LEFT);
@@ -1429,6 +1509,17 @@ export default function App() {
               <Unlock className="w-4 h-4" />
               Unlock System
             </button>
+
+            {biometricEnabled && biometricAvailable && (
+              <button
+                type="button"
+                onClick={handleFingerprintLogin}
+                className="w-full py-3.5 bg-slate-900 text-white rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-slate-800 transition-all active:scale-[0.98] flex items-center justify-center gap-2 border-none cursor-pointer"
+              >
+                <Fingerprint className="w-5 h-5 text-emerald-400" />
+                Login with Fingerprint
+              </button>
+            )}
           </form>
 
           <div className="mt-8 pt-6 border-t border-slate-100 text-center">
@@ -1611,12 +1702,31 @@ export default function App() {
               <div className="space-y-4">
                 <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <label className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-1 block">Phone</label>
+                    <div className="flex justify-between items-center mb-1">
+                      <label className="text-xs font-bold text-slate-500 uppercase tracking-widest block">Phone</label>
+                      {activeTab !== 'PETROL' && (
+                        <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={data.showPhone !== false}
+                            onChange={(e) => setData({...data, showPhone: e.target.checked})}
+                            className="sr-only peer"
+                          />
+                          <div className="w-8 h-4.5 bg-slate-200 rounded-full peer peer-focus:ring-2 peer-focus:ring-emerald-500/20 peer-checked:bg-emerald-600 relative after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3.5 after:w-3.5 after:transition-all peer-checked:after:translate-x-3.5"></div>
+                          <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider">
+                            {data.showPhone !== false ? 'Show' : 'Hide'}
+                          </span>
+                        </label>
+                      )}
+                    </div>
                     <input 
                       type="text" 
                       value={data.phone}
                       onChange={(e) => setData({...data, phone: e.target.value})}
-                      className="w-full px-4 py-3 bg-slate-50 border-none rounded-xl focus:ring-2 focus:ring-emerald-500 transition-all font-medium"
+                      disabled={activeTab !== 'PETROL' && data.showPhone === false}
+                      className={`w-full px-4 py-3 bg-slate-50 border-none rounded-xl focus:ring-2 focus:ring-emerald-500 transition-all font-medium ${
+                        activeTab !== 'PETROL' && data.showPhone === false ? 'opacity-50 cursor-not-allowed bg-slate-100/50' : ''
+                      }`}
                     />
                   </div>
                   <div>
@@ -1668,6 +1778,29 @@ export default function App() {
                     />
                   </div>
                 </div>
+
+                {activeTab !== 'PETROL' && (
+                  <div>
+                    <label className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-1 block">Bill No</label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={data.billNumber}
+                        onChange={(e) => setData({...data, billNumber: e.target.value})}
+                        className="flex-1 min-w-0 px-4 py-3 bg-slate-50 border-none rounded-xl focus:ring-2 focus:ring-emerald-500 transition-all font-medium"
+                        placeholder="e.g. BILL-1299"
+                      />
+                      <button
+                        type="button"
+                        title="Generate a new bill number"
+                        onClick={() => setData({...data, billNumber: 'BILL-' + Math.floor(1000 + Math.random() * 9000)})}
+                        className="px-3.5 bg-slate-100 hover:bg-slate-200 rounded-xl text-slate-600 cursor-pointer border-none transition-colors"
+                      >
+                        <RefreshCw className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {activeTab === 'RESTAURANT' && (
                   <div className="space-y-4">
@@ -3111,6 +3244,29 @@ export default function App() {
                   />
                 </button>
               </div>
+
+              {isSecurityEnabled && (
+                <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100 mb-6 flex justify-between items-center gap-3">
+                  <div>
+                    <h4 className="text-xs font-black text-slate-700 uppercase tracking-wider flex items-center gap-1.5"><Fingerprint className="w-4 h-4 text-emerald-600" /> Fingerprint Login</h4>
+                    <p className="text-[10px] text-slate-400 font-semibold mt-0.5">
+                      {biometricAvailable
+                        ? 'Unlock the app with your phone fingerprint'
+                        : 'Works in the installed Android app, after you add a fingerprint in phone Settings'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!biometricAvailable}
+                    onClick={() => handleToggleBiometric(!biometricEnabled)}
+                    className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 border-none cursor-pointer flex items-center disabled:opacity-40 disabled:cursor-not-allowed ${
+                      biometricEnabled && biometricAvailable ? 'bg-emerald-600' : 'bg-slate-300'
+                    }`}
+                  >
+                    <div className={`bg-white w-5 h-5 rounded-full shadow transition-transform ${biometricEnabled && biometricAvailable ? 'transform translate-x-5' : ''}`} />
+                  </button>
+                </div>
+              )}
 
               {isSecurityEnabled && (
                 <form onSubmit={handleSaveCredentials} className="space-y-4">

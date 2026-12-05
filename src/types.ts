@@ -58,6 +58,8 @@ export interface ReceiptData {
   restaurantLogo?: 'UTENSILS' | 'COFFEE' | 'PIZZA' | 'FLAME' | 'BAR' | 'NONE' | 'CUSTOM';
   restaurantCustomLogoUrl?: string;
   showGst?: boolean;
+  /** Mobile number line under the address. undefined/true = show (when a number is typed), false = hide. */
+  showPhone?: boolean;
   /** Footer slogan line at the bottom of the bill. undefined/true = show, false = hide. */
   showSlogan?: boolean;
   /** First footer line (Thank You...). undefined/true = show, false = hide. */
