@@ -127,3 +127,10 @@
 - Restaurant logo much bigger (80px circle, 54px icon). Petrol logo ~25% bigger (max 190x140).
 - "WELCOME!!!" -> "WELCOME" (screen, print and fallback text print).
 - Restaurant and Super Mart rows have slightly more line spacing (1.35).
+
+## v17
+- Bill No field on the main form for Restaurant and Super Mart (with a button to generate a new number).
+- Custom restaurant logo prints as the plain picture (no circle), as wide as the paper allows. Built-in icons keep the circle.
+- Fingerprint login: Security settings -> "Fingerprint Login" toggle (Android app only). Login screen shows "Login with Fingerprint" and asks automatically on app start. Password login still works. Uses @aparajita/capacitor-biometric-auth + USE_BIOMETRIC permission (added in the GitHub workflow).
+- Font Size / Font Style now work on preview, PDF and Cat-printer print. Default is Medium + Bold (same look as before). Petrol bills obey Font Size but always stay bold.
+- Mobile number Show/Hide switch next to Phone. When shown, "PH: <number>" prints under the address on Restaurant and Super Mart bills.
