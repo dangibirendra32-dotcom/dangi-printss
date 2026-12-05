@@ -134,3 +134,8 @@
 - Fingerprint login: Security settings -> "Fingerprint Login" toggle (Android app only). Login screen shows "Login with Fingerprint" and asks automatically on app start. Password login still works. Uses @aparajita/capacitor-biometric-auth + USE_BIOMETRIC permission (added in the GitHub workflow).
 - Font Size / Font Style now work on preview, PDF and Cat-printer print. Default is Medium + Bold (same look as before). Petrol bills obey Font Size but always stay bold.
 - Mobile number Show/Hide switch next to Phone. When shown, "PH: <number>" prints under the address on Restaurant and Super Mart bills.
+
+## v18
+- Date and Time: when the font is too big for one line, TIME now goes on its own line below DATE (left-aligned).
+- Bill No is now just the number (e.g. 9602) - no "BILL-" prefix. You can still type any bill number you like.
+- Saved Shop Profiles: "Save this shop" stores shop name, address, phone (+show/hide), GST, tax, logo, font size/style and footer text. Tap a saved name to fill everything in one tap; X deletes it. Saved on the phone (works offline).
